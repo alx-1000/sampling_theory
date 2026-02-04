@@ -1,0 +1,290 @@
+<!doctype html>
+<html lang="ja">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>sampling_theory</title>
+    <!-- p5.js を CDN から読み込み -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.6.0/p5.min.js"></script>
+    <style>
+        /* キャンバスとページの最低限のスタイル */
+        html, body { height: 100%; margin: 0; background: #f8f8f8; }
+        #sketch-holder { display: block; width: 100%; height: 100vh; }
+    </style>
+</head>
+<body>
+    <!-- コントロールパネル -->
+    <div id="controls">
+        <label>波の形: <select id="waveType"></select></label>
+        <label>周波数: <input id="frequency" type="range" min="0.5" max="8" step="0.5" value="1"> <span id="freqVal" class="valLabel">1</span></label>
+        <!-- 振幅と位相コントロールを削除 (振幅はコード内で固定 = 1, 位相は固定 = 0) -->
+        <button id="sampleBtn">Sample</button>
+        <span id="sampleInfo" style="margin-left:8px;font-size:12px;color:#333"></span>
+    </div>
+
+    <div id="sketch-holder"></div>
+
+    <style>
+        /* コントロールのスタイル */
+        #controls {
+            position: fixed;
+            left: 12px;
+            top: 12px;
+            background: rgba(255,255,255,0.95);
+            border-radius: 8px;
+            padding: 10px;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.12);
+            z-index: 10;
+            font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial;
+            display: flex;
+            gap: 8px;
+            align-items: center;
+            flex-wrap: wrap;
+        }
+        #controls label { font-size: 13px; display: flex; align-items: center; gap:6px; }
+        #controls select { margin-left: 6px; }
+        #controls input[type=range] { vertical-align: middle; }
+        /* fixed-width numeric labels to avoid layout shifts */
+        .valLabel { display:inline-block; width:48px; text-align:left; font-variant-numeric: tabular-nums; }
+        #sampleInfo { min-width: 160px; display:inline-block; }
+        /* make sure the sketch holder stays full screen behind controls */
+        #sketch-holder { display: block; width: 100%; height: 100vh; }
+    </style>
+
+    <script>
+        // world coordinate bounds (X from 0 to 2π)
+        const WX_MIN = 0, WX_MAX = Math.PI * 2;
+        // amplitude max used to size Y range with margin
+        const AMP_MAX = 2;
+        const WY_MARGIN = 0.4; // extra headroom
+        const WY_MIN = -AMP_MAX - WY_MARGIN, WY_MAX = AMP_MAX + WY_MARGIN;
+        const PAD = 60; // pixel padding on all sides for visual margin
+
+        // UI state
+        let waveType = 'sine';
+        let frequency = 1.0;    // cycles over 0..2π when frequency=1 => one full cycle
+        let amplitude = 1.0;   // peak amplitude (replaces previous "wavelength")
+        // phase is fixed at 0 per request
+        let phase = 0.0;
+
+        // random wave + sampling
+        let randomWave = { type: 'sine', frequency: 1.0, amplitude: 1.0, phase: 0 };
+        const SAMPLE_RATE = 17; // number of samples
+        let sampledPoints = [];
+
+        function randomChoice(arr){ return arr[Math.floor(Math.random()*arr.length)]; }
+
+        function randomizeRandomWave(){
+            const waveTypes = ['sine','square','triangle','saw','sine+sin2','sine+cos2'];
+            randomWave.type = randomChoice(waveTypes);
+            const freqs = [];
+            for(let v=0.5; v<=8.0001; v+=0.5) freqs.push(v);
+            randomWave.frequency = randomChoice(freqs);
+            // amplitude fixed at 1 (do not randomize)
+            randomWave.amplitude = 1;
+            // phase fixed at 0
+            randomWave.phase = 0;
+
+            // compute sampled points (equally spaced over WX_MIN..WX_MAX)
+            sampledPoints = [];
+            for(let i=0;i<SAMPLE_RATE;i++){
+                const wx = map(i, 0, SAMPLE_RATE-1, WX_MIN, WX_MAX);
+                const angle = randomWave.frequency * wx + randomWave.phase;
+                const val = waveformValue(randomWave.type, angle) * randomWave.amplitude;
+                sampledPoints.push({wx, val});
+            }
+
+            const info = document.getElementById('sampleInfo');
+            if(info) info.textContent = `${randomWave.type} f=${randomWave.frequency} A=${randomWave.amplitude} φ=${phaseLabel(randomWave.phase)}`;
+        }
+
+        function setup() {
+            const canvas = createCanvas(windowWidth, windowHeight);
+            canvas.parent('sketch-holder');
+            background(250);
+            noFill();
+            stroke(50, 120, 200);
+            strokeWeight(2);
+
+            // populate UI selects
+            const waveTypes = ['sine','square','triangle','saw','sine+sin2','sine+cos2'];
+            const waveTypeSelect = document.getElementById('waveType');
+            waveTypes.forEach(t => { const opt = document.createElement('option'); opt.value = t; opt.text = t; waveTypeSelect.appendChild(opt); });
+
+            // frequency & amplitude: sliders (values set via attributes in DOM)
+            const freqInput = document.getElementById('frequency');
+            const freqLabel = document.getElementById('freqVal');
+            frequency = parseFloat(freqInput.value);
+            freqLabel.textContent = frequency;
+            freqInput.addEventListener('input', (e)=>{ frequency = parseFloat(e.target.value); freqLabel.textContent = frequency; });
+
+            // amplitude control removed; keep amplitude fixed at 1
+            amplitude = 1;
+
+            // wire wave type select
+            waveTypeSelect.value = waveType;
+            waveTypeSelect.addEventListener('change', (e)=>{ waveType = e.target.value; });
+
+            // sample button
+            document.getElementById('sampleBtn').addEventListener('click', ()=>{ randomizeRandomWave(); });
+            // initialize random sample
+            randomizeRandomWave();
+        }
+
+        function draw() {
+            background(250);
+            drawAxes();
+
+            // draw main waveform
+            noFill();
+            stroke(50, 120, 200, 200);
+            strokeWeight(4);
+            beginShape();
+            const stepPx = 2; // sampling step in pixels for smooth curve
+            for(let sx=PAD; sx<=width-PAD; sx+=stepPx){
+                const wx = screenToWorldX(sx);
+                const angle = frequency * wx + phase;
+                const base = waveformValue(waveType, angle); // in [-1,1]
+                const val = base * amplitude; // scale by amplitude
+                const sy = worldToScreenY(val);
+                vertex(sx, sy);
+            }
+            endShape();
+
+            // initialize toggle state once
+            if (typeof window.showRandomWave === 'undefined') window.showRandomWave = true;
+
+            // add toggle button to the control panel (once)
+            const controls = document.getElementById('controls');
+            if (controls && !document.getElementById('toggleRandomWaveBtn')) {
+                const btn = document.createElement('button');
+                btn.id = 'toggleRandomWaveBtn';
+                btn.textContent = window.showRandomWave ? 'Hide random wave' : 'Show random wave';
+                btn.style.marginLeft = '6px';
+                btn.addEventListener('click', () => {
+                    window.showRandomWave = !window.showRandomWave;
+                    btn.textContent = window.showRandomWave ? 'Hide random wave' : 'Show random wave';
+                });
+                controls.appendChild(btn);
+            }
+
+            // draw random continuous wave only when visible
+            if (window.showRandomWave) {
+                stroke(180, 50);
+                strokeWeight(1.5);
+                noFill();
+                beginShape();
+                for (let sx = PAD; sx <= width - PAD; sx += stepPx) {
+                    const wx = screenToWorldX(sx);
+                    const angle = randomWave.frequency * wx + randomWave.phase;
+                    const val = waveformValue(randomWave.type, angle) * randomWave.amplitude;
+                    vertex(sx, worldToScreenY(val));
+                }
+                endShape();
+            }
+
+            // draw sampled points from random wave
+            noStroke();
+            fill(200,60,60);
+            for(const p of sampledPoints){
+                const sx = worldToScreenX(p.wx);
+                const sy = worldToScreenY(p.val);
+                ellipse(sx, sy, 10, 10);
+            }
+
+            // draw sample positions on x axis (markers)
+            stroke(120); strokeWeight(1);
+            for(const p of sampledPoints){
+                const sx = worldToScreenX(p.wx);
+                const sy0 = worldToScreenY(0);
+                line(sx, sy0 - 6, sx, sy0 + 6);
+            }
+
+            // draw sample info text if needed
+            // (info updated on randomize)
+        }
+
+        function windowResized() {
+            resizeCanvas(windowWidth, windowHeight);
+            background(250);
+        }
+
+        function keyPressed() {
+            // no-op (phase animation feature removed)
+        }
+
+        // helpers: map world <-> screen with padding
+        function worldToScreenY(y){ return map(y, WY_MIN, WY_MAX, height - PAD, PAD); }
+        function worldToScreenX(x){ return map(x, WX_MIN, WX_MAX, PAD, width - PAD); }
+        function screenToWorldX(sx){ return map(sx, PAD, width - PAD, WX_MIN, WX_MAX); }
+
+        function drawAxes(){
+            // axes lines within padding
+            stroke(160);
+            strokeWeight(1);
+
+            // x axis at y=0
+            if(WY_MIN <= 0 && WY_MAX >= 0){ const sy = worldToScreenY(0); line(PAD, sy, width - PAD, sy); }
+            // y axis at x=0 (only if inside range)
+            if(WX_MIN <= 0 && WX_MAX >= 0){ const sx = worldToScreenX(0); line(sx, PAD, sx, height - PAD); }
+
+            // ticks and labels for x (use 1/4π ≈ 0.785 steps for readable ticks)
+            noStroke(); fill(80); textSize(12);
+            const xTickStep = Math.PI/2; // ticks every π/2
+            for(let x=WX_MIN; x<=WX_MAX + 1e-9; x += xTickStep){ const sx = worldToScreenX(x); stroke(200); line(sx, height - PAD + 6, sx, height - PAD + 12); noStroke();
+                // label in terms of π when possible
+                let label = x === 0 ? '0' : (x === Math.PI ? 'π' : (x === Math.PI*2 ? '2π' : (x === Math.PI/2 ? 'π/2' : (x === 3*Math.PI/2 ? '3π/2' : x.toFixed(2)))));
+                text(label, sx+4, height - PAD + 18);
+            }
+
+            // y ticks
+            for(let y=Math.ceil(WY_MIN); y<=WY_MAX; y+=1){ const sy = worldToScreenY(y); stroke(200); line(PAD - 6, sy, PAD - 2, sy); noStroke(); text(y.toString(), 6, sy+4); }
+        }
+
+        function waveformValue(type, angle){
+            // returns value in range [-1,1]
+            if(type === 'sine') return Math.sin(angle);
+            if(type === 'square') return Math.sign(Math.sin(angle)) || 1;
+            if(type === 'triangle') return (2/Math.PI) * Math.asin(Math.sin(angle));
+            if(type === 'saw'){
+                const T = 2*Math.PI;
+                let a = angle % T; if(a < 0) a += T; // [0,2π)
+                return (a/Math.PI) - 1; // maps 0 -> -1, π -> 0, 2π -> 1
+            }
+            // composite waves
+            if(type === 'sine+sin2'){
+                // sin(x) + 0.5*sin(2x), normalized
+                const v = Math.sin(angle) + 0.5 * Math.sin(2*angle);
+                return v / 1.5;
+            }
+            if(type === 'sine+cos2'){
+                // sin(x) + 0.5*cos(2x), normalized
+                const v = Math.sin(angle) + 0.5 * Math.cos(2*angle);
+                return v / 1.5;
+            }
+             return 0;
+         }
+
+        function phaseLabel(p){
+            // nice label using multiples of π/4 when possible
+            const frac = p / (Math.PI/4);
+            if(Math.abs(Math.round(frac) - frac) < 1e-6){
+                const n = Math.round(frac);
+                if(n === 0) return '0';
+                let numerator = n;
+                let denom = 4;
+                // reduce fraction
+                const g = gcd(numerator, denom);
+                numerator /= g; denom /= g;
+                if(denom === 1) return numerator + 'π';
+                if(numerator === 1) return 'π/' + denom;
+                return numerator + 'π/' + denom;
+            }
+            return p.toFixed(2);
+        }
+
+        function gcd(a,b){ return b === 0 ? a : gcd(b, a % b); }
+
+    </script>
+</body>
+</html>
